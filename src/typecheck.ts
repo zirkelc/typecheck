@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { SourceFile } from "typescript/unstable/ast";
-import { API, type Diagnostic, DiagnosticCategory, type Program } from "typescript/unstable/sync";
+import { stripVTControlCharacters } from "node:util";
+import { API, type Diagnostic, formatDiagnosticsWithColorAndContext } from "typescript/sync";
 
 const cwd = process.cwd();
 const isCI = process.env.GITHUB_ACTIONS === `true`;
@@ -16,18 +16,6 @@ const useColor = (() => {
   if (process.env.FORCE_COLOR !== undefined) return process.env.FORCE_COLOR !== `0`;
   return Boolean(process.stdout.isTTY);
 })();
-
-const Style = {
-  reset: `\x1b[0m`,
-  red: `\x1b[91m`,
-  yellow: `\x1b[93m`,
-  cyan: `\x1b[96m`,
-  grey: `\x1b[90m`,
-} as const;
-
-function color(style: string, text: string): string {
-  return useColor ? `${style}${text}${Style.reset}` : text;
-}
 
 /** Parse --project flag, default to tsconfig.json */
 const projectArgIndex = process.argv.indexOf(`--project`);
@@ -78,8 +66,8 @@ function exit(code: number): never {
   process.exit(code);
 }
 
-const snapshot = api.updateSnapshot({ openProjects: [configPath] });
-const project = snapshot.getProject(configPath);
+const snapshot = api.createSnapshot({ openProjects: [configPath] });
+const project = snapshot.getConfiguredProject(configPath);
 if (!project) {
   console.error(`Could not load project from ${configPath}`);
   exit(1);
@@ -111,82 +99,28 @@ const filtered = diagnostics.filter((d) => {
 
 const externalCount = diagnostics.length - filtered.length;
 
-/** Flatten a diagnostic and its nested message chain into indented lines. */
-function flattenMessage(diagnostic: Diagnostic, separator: string, depth = 0): string {
-  const indent = separator === `\n` ? `  `.repeat(depth) : ``;
-  const lines = [`${indent}${diagnostic.text}`];
-
+/** Flatten a diagnostic and its nested message chain onto one line. */
+function flattenMessage(diagnostic: Diagnostic): string {
+  const parts = [diagnostic.text];
   for (const child of diagnostic.messageChain ?? []) {
-    lines.push(flattenMessage(child, separator, depth + 1));
+    parts.push(flattenMessage(child));
   }
-
-  return lines.join(separator);
-}
-
-function categoryName(category: DiagnosticCategory): string {
-  switch (category) {
-    case DiagnosticCategory.Error:
-      return color(Style.red, `error`);
-    case DiagnosticCategory.Warning:
-      return color(Style.yellow, `warning`);
-    case DiagnosticCategory.Suggestion:
-      return color(Style.grey, `suggestion`);
-    default:
-      return color(Style.grey, `message`);
-  }
+  return parts.join(` `);
 }
 
 /**
- * Render the offending source lines with a squiggly underline beneath the
- * span of the diagnostic, mirroring the compiler's own pretty output.
+ * The compiler's formatter always writes ANSI colors, so they are stripped
+ * afterwards when colors are disabled.
  */
-function codeFrame(sourceFile: SourceFile, diagnostic: Diagnostic): string {
-  const start = sourceFile.getLineAndCharacterOfPosition(diagnostic.pos);
-  const end = sourceFile.getLineAndCharacterOfPosition(diagnostic.end);
-  const lineStarts = sourceFile.getLineStarts();
-  const gutterWidth = String(end.line + 1).length;
-
-  const lines: Array<string> = [];
-  for (let line = start.line; line <= end.line; line++) {
-    const lineStart = lineStarts[line]!;
-    const lineEnd = lineStarts[line + 1] ?? sourceFile.text.length;
-    const text = sourceFile.text.slice(lineStart, lineEnd).trimEnd();
-
-    const gutter = String(line + 1).padStart(gutterWidth, ` `);
-    lines.push(`${color(Style.grey, gutter)} ${text}`);
-
-    /** The squiggle spans the diagnostic only, so clamp it to this line. */
-    const from = line === start.line ? start.character : 0;
-    const to = line === end.line ? end.character : text.length;
-    const width = Math.max(to - from, 1);
-
-    lines.push(
-      `${` `.repeat(gutterWidth)} ${` `.repeat(from)}${color(Style.red, `~`.repeat(width))}`,
-    );
-  }
-
-  return lines.join(`\n`);
-}
-
-function formatDiagnostic(program: Program, diagnostic: Diagnostic): string {
-  const message = flattenMessage(diagnostic, `\n`);
-  const code = color(Style.grey, `TS${diagnostic.code}`);
-  const header = `${categoryName(diagnostic.category)} ${code}: ${message}`;
-
-  const sourceFile = diagnostic.fileName ? program.getSourceFile(diagnostic.fileName) : undefined;
-  if (!sourceFile || !diagnostic.fileName) return header;
-
-  const { line, character } = sourceFile.getLineAndCharacterOfPosition(diagnostic.pos);
-  const relPath = path.relative(cwd, diagnostic.fileName);
-  const location = `${color(Style.cyan, relPath)}:${color(Style.yellow, String(line + 1))}:${color(Style.yellow, String(character + 1))}`;
-
-  return `${location} - ${header}\n\n${codeFrame(sourceFile, diagnostic)}\n`;
+function formatDiagnostics(diagnostics: ReadonlyArray<Diagnostic>): string {
+  const output = formatDiagnosticsWithColorAndContext(diagnostics, api);
+  return useColor ? output : stripVTControlCharacters(output);
 }
 
 if (filtered.length > 0) {
   if (isCI) {
     for (const d of filtered) {
-      const message = flattenMessage(d, ` `);
+      const message = flattenMessage(d);
       const sourceFile = d.fileName ? program.getSourceFile(d.fileName) : undefined;
 
       if (sourceFile && d.fileName) {
@@ -201,7 +135,7 @@ if (filtered.length > 0) {
     }
   }
 
-  console.log(filtered.map((d) => formatDiagnostic(program, d)).join(`\n`));
+  console.log(formatDiagnostics(filtered));
 
   const parts = [`Found ${filtered.length} error(s)`];
   if (externalCount > 0) {

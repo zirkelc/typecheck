@@ -44,6 +44,4 @@ pnpm typecheck --project tsconfig.build.json
 
 ## Requirements
 
-TypeScript 7 (peer dependency). The native compiler is driven through its
-`typescript/unstable/*` API, which is not yet covered by TypeScript's stability
-guarantees, so a minor TypeScript release may require an update here.
+TypeScript 7.1 or later (peer dependency). The native compiler is driven through its `typescript/sync` API. TypeScript 7.0 is not supported, because it has this API only at `typescript/unstable/*`.

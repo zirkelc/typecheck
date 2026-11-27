@@ -96,6 +96,20 @@ describe(`typecheck`, () => {
     expect(result.stdout).toContain(`~~~~~~~`);
   });
 
+  test(`should print related information below the code frame`, () => {
+    // Arrange
+    const cwd = path.join(fixturesPath, `related-info`);
+
+    // Act
+    const result = runTypecheck(cwd);
+
+    // Assert
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain(
+      `  index.ts:1:15 - The expected type comes from property 'name' which is declared here on type 'User'`,
+    );
+  });
+
   test(`should emit GitHub Actions annotations on CI`, () => {
     // Arrange
     const cwd = path.join(fixturesPath, `errors`);
